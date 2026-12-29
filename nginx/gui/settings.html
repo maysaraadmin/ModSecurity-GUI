@@ -12,6 +12,7 @@ main{max-width:1200px;margin:0 auto;padding:20px}
 header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
 h1{font-size:18px;margin:0}
 h2{font-size:15px;margin:0 0 12px}
+form h2{margin:8px 0 -4px}
 nav{display:flex;gap:4px;flex:1}
 nav a{padding:6px 10px;border-radius:6px;color:var(--mute);text-decoration:none}
 nav a[aria-current]{background:var(--card);border:1px solid var(--line);color:var(--text)}
@@ -23,6 +24,8 @@ input,select,button{font:inherit;font-weight:400;padding:8px 10px;border:1px sol
 input{width:120px}
 button{cursor:pointer;background:var(--card)}
 form button{font-weight:600;justify-self:start}
+.row{display:flex;gap:12px;align-items:center}
+.row button{font-weight:400;white-space:nowrap}
 #msg{margin:0;min-height:1.45em;color:var(--bad)}
 #msg.ok{color:var(--ok)}
 </style>
@@ -52,18 +55,40 @@ form button{font-weight:600;justify-self:start}
         <input id="outbound_anomaly_score_threshold" type="number" min="1" max="1000" step="1" required>
         <small>The same, for responses leaking errors or data. Default 4.</small>
       </label>
-      <button disabled>Save</button>
+      <h2>Logging</h2>
+      <label>Audit logging mode
+        <select id="audit_engine">
+          <option value="RelevantOnly">Relevant only – requests that trip a rule or end in an error (default)</option>
+          <option value="On">Everything – every request</option>
+          <option value="Off">Off – nothing</option>
+        </select>
+        <small>Decides which requests appear on the dashboard. "Everything" fills the log quickly, so it rotates sooner and older events are dropped earlier. With "Off", attacks are still blocked but leave no record.</small>
+      </label>
+      <label>Rotate the log at (MB)
+        <input id="rotate_mb" type="number" min="1" max="1024" step="1" required>
+        <small>When the log reaches this size it is moved aside and a fresh one is started. The dashboard shows only the fresh one. Checked once a minute. Default 10.</small>
+      </label>
+      <label>Old log files to keep
+        <input id="rotate_keep" type="number" min="1" max="50" step="1" required>
+        <small>Older files beyond this number are deleted. Disk use is at most about the size above times this number plus one. Default 5.</small>
+      </label>
+      <div class="row">
+        <button type="button" id="rotate">Rotate now</button>
+        <small>Starts a fresh log right away and keeps the current one as an old file.</small>
+      </div>
+      <button id="save" disabled>Save</button>
       <p id="msg" role="alert"></p>
     </form>
   </section>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const NAMES = ['blocking_paranoia_level', 'inbound_anomaly_score_threshold', 'outbound_anomaly_score_threshold'];
+const NUMBERS = ['blocking_paranoia_level', 'inbound_anomaly_score_threshold', 'outbound_anomaly_score_threshold', 'rotate_mb', 'rotate_keep'];
+const NAMES = [...NUMBERS, 'audit_engine'];
 const headers = { 'Content-Type': 'application/json', 'X-ModSec-GUI': '1' };
 const say = (text, ok) => { $('msg').textContent = text; $('msg').className = ok ? 'ok' : ''; };
 const show = s => NAMES.forEach(n => { $(n).value = s[n]; });
-const save = $('f').querySelector('button');
+const save = $('save');
 
 fetch('api/settings').then(r => r.status === 401 ? location.reload() : r.json()).then(s => {
   if (s) { show(s); save.disabled = false; }
@@ -74,13 +99,25 @@ $('f').onsubmit = async e => {
   save.disabled = true;
   say('');
   try {
-    const r = await fetch('api/settings', { method: 'POST', headers, body: JSON.stringify(Object.fromEntries(NAMES.map(n => [n, Number($(n).value)]))) });
+    const r = await fetch('api/settings', { method: 'POST', headers, body: JSON.stringify(Object.fromEntries(NAMES.map(n => [n, NUMBERS.includes(n) ? Number($(n).value) : $(n).value]))) });
     if (r.status === 401) return location.reload();
     const body = await r.json();
     if (r.ok) { show(body); say('Saved. The new settings are active.', true); }
     else say(body.error || 'Could not save the settings.');
   } catch { say('Cannot reach the server.'); }
   save.disabled = false;
+};
+
+$('rotate').onclick = async () => {
+  $('rotate').disabled = true;
+  say('');
+  try {
+    const r = await fetch('api/rotate-log', { method: 'POST', headers });
+    if (r.status === 401) return location.reload();
+    if (!r.ok) throw 0;
+    (await r.json()).rotated ? say('Log rotated. The dashboard now starts from an empty log.', true) : say('Nothing to rotate: the log is empty.', true);
+  } catch { say('Could not rotate the log.'); }
+  $('rotate').disabled = false;
 };
 
 $('logout').onclick = () => fetch('api/logout', { method: 'POST', headers }).finally(() => location.replace('.'));

@@ -10,6 +10,8 @@
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
 main{max-width:1200px;margin:0 auto;padding:20px}
 header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+.tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+.tools .end{margin-left:auto}
 h1{font-size:18px;margin:0}
 nav{display:flex;gap:4px;flex:1}
 nav a{padding:6px 10px;border-radius:6px;color:var(--mute);text-decoration:none}
@@ -42,12 +44,14 @@ p.note{color:var(--mute);margin:0 0 12px}
   <header>
     <h1>ModSecurity</h1>
     <nav><a href=".">Dashboard</a><a href="rules.html" aria-current="page">Rules</a><a href="settings.html">Settings</a><a href="profile.html">Profile</a></nav>
-    <span id="state" role="status"></span>
-    <label class="check"><input id="offonly" type="checkbox"> Off only</label>
-    <select id="file" aria-label="Rule file"><option value="">All rule files</option></select>
-    <input id="q" type="search" placeholder="Filter: rule ID, message, severity…" aria-label="Filter rules">
     <button id="logout">Log out</button>
   </header>
+  <div class="tools">
+    <input id="q" type="search" placeholder="Filter: rule ID, message, severity…" aria-label="Filter rules">
+    <select id="file" aria-label="Rule file"><option value="">All rule files</option></select>
+    <label class="check"><input id="offonly" type="checkbox"> Off only</label>
+    <span id="state" class="end" role="status"></span>
+  </div>
   <p class="note">Detection rules loaded by this server. A rule switched off here stops matching within a couple of seconds. The paranoia level is set to <span id="pl">1</span> (see Settings), so rules marked with a higher level are loaded but not applied.</p>
   <div class="wrap">
     <table>

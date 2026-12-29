@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Backend for the GUI: login sessions, the blocking on/off switch, per-rule switches and settings.
+"""Backend for the GUI: login sessions, the blocking on/off switch, per-rule switches, settings
+and audit log rotation.
 
 Listens on localhost inside the container; nginx proxies /api/ to it and asks
 /api/check before serving the GUI page or the audit log.
@@ -8,6 +9,7 @@ The first start creates the login from GUI_USER (default admin) and GUI_PASSWORD
 GUI_PASSWORD a random one is generated and printed to the container log. After that the
 login lives in a file, so a password changed on the profile page survives a restart.
 """
+import fcntl
 import glob
 import hashlib
 import hmac
@@ -15,7 +17,9 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
+import threading
 import time
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -24,6 +28,12 @@ CONF = '/etc/nginx/modsec/engine.conf'
 MODES = ('On', 'DetectionOnly')
 LOGIN = '/etc/nginx/gui.login'
 DISABLED = '/etc/nginx/modsec/disabled.conf'
+AUDIT_LOG = '/var/log/modsec_audit.log'
+# Rotation: at rotate_mb the log moves to .1 and older copies shift up, rotate_keep of them are kept.
+# name -> (min, max, default). GUI-only settings, so they live in their own file, not in the
+# ModSecurity config, and changing them needs no nginx reload.
+ROTATION_FILE = '/etc/nginx/gui.rotation.json'
+ROTATION = {'rotate_mb': (1, 1024, 10), 'rotate_keep': (1, 50, 5)}
 SETTINGS_CONF = '/etc/nginx/modsec/settings.conf'
 # Core Rule Set tuning variables: name -> (min, max, default). The defaults are the rule set's own.
 SETTINGS = {
@@ -31,6 +41,9 @@ SETTINGS = {
     'inbound_anomaly_score_threshold': (1, 1000, 5),
     'outbound_anomaly_score_threshold': (1, 1000, 4),
 }
+AUDIT_MODES = ('RelevantOnly', 'On', 'Off')  # SecAuditEngine; the first is the default
+DEFAULTS = {**{name: default for name, (_, _, default) in {**SETTINGS, **ROTATION}.items()},
+            'audit_engine': AUDIT_MODES[0]}
 # These two turn the anomaly score into a block; switching them off would silently stop all
 # blocking, which is what the Blocking switch is for.
 LOCKED = {'949110', '959100'}
@@ -124,16 +137,77 @@ def write_disabled(ids):
 
 def read_settings():
     with open(SETTINGS_CONF) as f:
-        found = dict(re.findall(r'setvar:tx\.(\w+)=(\d+)', f.read()))
-    return {name: int(found.get(name, default)) for name, (_, _, default) in SETTINGS.items()}
+        text = f.read()
+    found = dict(re.findall(r'setvar:tx\.(\w+)=(\d+)', text))
+    audit = re.search(r'^SecAuditEngine (\w+)$', text, re.M)
+    return {**{name: int(found.get(name, DEFAULTS[name])) for name in SETTINGS},
+            'audit_engine': audit.group(1) if audit else DEFAULTS['audit_engine'],
+            **read_rotation()}
 
 
 def write_settings(values):
     # Runs before the rule set, which only fills in a default for variables that are still unset.
     setvars = ','.join(f'setvar:tx.{name}={values[name]}' for name in SETTINGS)
     with open(SETTINGS_CONF, 'w') as f:
-        f.write('# Core Rule Set settings from the GUI (written by api.py)\n'
-                f'SecAction "id:900000,phase:1,pass,t:none,nolog,{setvars}"\n')
+        f.write('# Settings from the GUI (written by api.py)\n'
+                f'SecAction "id:900000,phase:1,pass,t:none,nolog,{setvars}"\n'
+                # overrides the SecAuditEngine line in modsecurity.conf, which is included earlier
+                f"SecAuditEngine {values['audit_engine']}\n")
+
+
+def read_rotation():
+    saved = {}
+    if os.path.exists(ROTATION_FILE):
+        with open(ROTATION_FILE) as f:
+            saved = json.load(f)
+    return {name: saved.get(name, DEFAULTS[name]) for name in ROTATION}
+
+
+def write_rotation(values):
+    with open(ROTATION_FILE, 'w') as f:
+        json.dump({name: values[name] for name in ROTATION}, f)
+
+
+ROTATE_LOCK = threading.Lock()  # the once-a-minute check and the "Rotate now" button must not overlap
+
+
+def rotate_log(force=False):
+    """Once the audit log is big enough (or right away with force), copy it to .1, shifting
+    older copies up, and empty it. Returns whether it rotated; an empty log never does."""
+    with ROTATE_LOCK:
+        return _rotate_log(force)
+
+
+def _rotate_log(force):
+    limits = read_rotation()
+    keep = limits['rotate_keep']
+    size = os.path.getsize(AUDIT_LOG) if os.path.exists(AUDIT_LOG) else 0
+    if size == 0 or (not force and size < limits['rotate_mb'] * 1024 * 1024):
+        return False
+    for old in glob.glob(AUDIT_LOG + '.[0-9]*'):  # left over from a higher "keep" setting
+        if int(old.rsplit('.', 1)[1]) > keep:
+            os.remove(old)
+    for n in range(keep - 1, 0, -1):
+        if os.path.exists(f'{AUDIT_LOG}.{n}'):
+            os.replace(f'{AUDIT_LOG}.{n}', f'{AUDIT_LOG}.{n + 1}')
+    with open(AUDIT_LOG, 'r+b') as log:
+        # ModSecurity holds this same lock around every write (src/utils/shared_files.cc) and
+        # appends, so between the copy and the emptying no event is lost or cut in half.
+        fcntl.lockf(log, fcntl.LOCK_EX)
+        # owner-only: the log holds request headers such as cookies
+        with open(f'{AUDIT_LOG}.1', 'wb', opener=lambda path, flags: os.open(path, flags, 0o600)) as copy:
+            shutil.copyfileobj(log, copy)
+        log.truncate(0)
+    return True
+
+
+def rotate_forever():
+    while True:
+        try:
+            rotate_log()
+        except OSError as e:
+            print(f'audit log rotation failed: {e}', flush=True)
+        time.sleep(60)
 
 
 def reload_nginx():
@@ -247,16 +321,30 @@ class Handler(BaseHTTPRequestHandler):
                 write(old)
                 return self.reply(500, {'error': 'nginx reload failed', 'mode': old})
             return self.reply(200, {'mode': mode})
+        if self.path == '/api/rotate-log':
+            return self.reply(200, {'rotated': rotate_log(force=True)})
+        if self.path == '/api/clear-log':
+            # Emptied in place: nginx keeps the file open in append mode, so it carries on
+            # writing at the new end. Never created here, or the owner would be wrong.
+            if os.path.exists(AUDIT_LOG):
+                os.truncate(AUDIT_LOG, 0)
+            for old in glob.glob(AUDIT_LOG + '.[0-9]*'):  # rotated copies
+                os.remove(old)
+            return self.reply(200, {'ok': True})
         if self.path == '/api/settings':
             old = read_settings()
-            new = {name: body.get(name, old[name]) for name in SETTINGS}
-            for name, (low, high, _) in SETTINGS.items():
+            new = {name: body.get(name, old[name]) for name in DEFAULTS}
+            for name, (low, high, _) in {**SETTINGS, **ROTATION}.items():
                 if type(new[name]) is not int or not low <= new[name] <= high:
                     return self.reply(400, {'error': f'{name} must be a whole number from {low} to {high}'})
-            write_settings(new)
-            if not reload_nginx():
-                write_settings(old)
-                return self.reply(500, {'error': 'nginx reload failed'})
+            if new['audit_engine'] not in AUDIT_MODES:
+                return self.reply(400, {'error': 'audit_engine must be RelevantOnly, On or Off'})
+            if any(new[name] != old[name] for name in [*SETTINGS, 'audit_engine']):
+                write_settings(new)
+                if not reload_nginx():
+                    write_settings(old)
+                    return self.reply(500, {'error': 'nginx reload failed'})
+            write_rotation(new)
             return self.reply(200, new)
         if self.path == '/api/rule':
             rule_id, enabled = body.get('id'), body.get('enabled')
@@ -275,4 +363,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == '__main__':
     Handler.login = load_login()
     Handler.rules = load_rules()
+    threading.Thread(target=rotate_forever, daemon=True).start()
     HTTPServer(('127.0.0.1', 9000), Handler).serve_forever()

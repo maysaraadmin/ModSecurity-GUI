@@ -10,6 +10,8 @@
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
 main{max-width:1200px;margin:0 auto;padding:20px}
 header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+.tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+.tools .end{margin-left:auto}
 h1{font-size:18px;margin:0}
 nav{display:flex;gap:4px;flex:1}
 nav a{padding:6px 10px;border-radius:6px;color:var(--mute);text-decoration:none}
@@ -44,17 +46,21 @@ pre{margin:6px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
   <header>
     <h1>ModSecurity</h1>
     <nav><a href="." aria-current="page">Dashboard</a><a href="rules.html">Rules</a><a href="settings.html">Settings</a><a href="profile.html">Profile</a></nav>
-    <span id="state" role="status"></span>
-    <button id="mode" class="switch" role="switch" aria-checked="false" disabled>Mode…</button>
-    <input id="q" type="search" placeholder="Filter: IP, URL, rule ID, text…" aria-label="Filter events">
     <button id="logout" class="btn">Log out</button>
   </header>
+  <div class="tools">
+    <button id="mode" class="switch" role="switch" aria-checked="false" disabled>Mode…</button>
+    <input id="q" type="search" placeholder="Filter: IP, URL, rule ID, text…" aria-label="Filter events">
+    <span id="state" role="status"></span>
+    <button id="clear" class="btn end">Clear log</button>
+  </div>
   <div class="tiles" id="tiles"></div>
   <div id="list"></div>
-  <div id="empty" hidden>No events. Only requests that trip a rule are logged.</div>
+  <div id="empty" hidden>No events. Which requests are logged is set by the audit logging mode in Settings.</div>
 </main>
 <script>
-// shortcut: reads only the last 2 MB of the audit log, add a backend with paging when older history is needed
+// shortcut: reads only the last 2 MB of the current audit log (not the rotated .1–.5 copies),
+// add a backend with paging when older history is needed
 const TAIL = 2000000;
 // CRS rules that only report the anomaly score total, not the attack itself
 const SCORE_RULES = new Set(['949110', '959100', '980170']);
@@ -105,7 +111,8 @@ function render() {
       tr.append(el('td', 'mono', m.details.ruleId), el('td', '', m.details.severity), el('td', '', m.message), el('td', 'mono', m.details.data));
       table.append(tr);
     });
-    body.append(table, el('div', 'mute', `Request headers · transaction ${t.unique_id}`),
+    // with audit logging set to Everything, clean requests are logged too
+    body.append(rules(t).length ? table : el('p', 'mute', 'No rules matched this request.'), el('div', 'mute', `Request headers · transaction ${t.unique_id}`),
       el('pre', 'mono', Object.entries(t.request?.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n')));
     d.append(s, body);
     return d;
@@ -147,6 +154,16 @@ sw.onclick = () => {
 $('q').oninput = render;
 const tick = () => { load(); mode(); };
 tick(); setInterval(tick, 5000);
+
+$('clear').onclick = async () => {
+  if (!confirm('Delete all logged events, including older rotated log files? This cannot be undone.')) return;
+  try {
+    const r = await fetch('api/clear-log', { method: 'POST', headers: { 'X-ModSec-GUI': '1' } });
+    if (r.status === 401) return location.reload();
+    if (!r.ok) throw 0;
+    load();
+  } catch { $('state').textContent = 'Could not clear the log'; }
+};
 
 $('logout').onclick = () => fetch('api/logout', { method: 'POST', headers: { 'X-ModSec-GUI': '1' } }).finally(() => location.replace('.'));
 </script>

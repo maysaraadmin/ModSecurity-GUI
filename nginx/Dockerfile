@@ -27,7 +27,7 @@ COPY nginx.conf /etc/nginx/nginx.conf
 COPY gui /etc/nginx/gui
 COPY api.py /etc/nginx/api.py
 # default settings.conf, in the exact form the GUI later rewrites
-RUN cd /etc/nginx && python3 -c "import api; api.write_settings({k: v[2] for k, v in api.SETTINGS.items()})"
+RUN cd /etc/nginx && python3 -c "import api; api.write_settings(api.DEFAULTS)"
 RUN nginx -t
 
 EXPOSE 80 8081
