@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ModSecurity – settings</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f8;--card:#fff;--line:#dde1e7;--text:#1b1f26;--mute:#5f6b7a;--bad:#b42318;--ok:#17713c}
+@media(prefers-color-scheme:dark){:root{--bg:#13161b;--card:#1c2027;--line:#2d333c;--text:#e6e9ee;--mute:#9aa4b2;--bad:#ff8a7a;--ok:#6fd699}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:20px}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+h1{font-size:18px;margin:0}
+h2{font-size:15px;margin:0 0 12px}
+nav{display:flex;gap:4px;flex:1}
+nav a{padding:6px 10px;border-radius:6px;color:var(--mute);text-decoration:none}
+nav a[aria-current]{background:var(--card);border:1px solid var(--line);color:var(--text)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:18px;max-width:560px}
+form{display:grid;gap:16px}
+label{display:grid;gap:4px;font-weight:600}
+small{color:var(--mute);font-weight:400;font-size:13px}
+input,select,button{font:inherit;font-weight:400;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit}
+input{width:120px}
+button{cursor:pointer;background:var(--card)}
+form button{font-weight:600;justify-self:start}
+#msg{margin:0;min-height:1.45em;color:var(--bad)}
+#msg.ok{color:var(--ok)}
+</style>
+<main>
+  <header>
+    <h1>ModSecurity</h1>
+    <nav><a href=".">Dashboard</a><a href="rules.html">Rules</a><a href="settings.html" aria-current="page">Settings</a><a href="profile.html">Profile</a></nav>
+    <button id="logout">Log out</button>
+  </header>
+  <section class="card">
+    <h2>Rule set tuning</h2>
+    <form id="f">
+      <label>Paranoia level
+        <select id="blocking_paranoia_level">
+          <option value="1">1 – standard, few false alarms (default)</option>
+          <option value="2">2 – stricter, some false alarms</option>
+          <option value="3">3 – strict, needs tuning</option>
+          <option value="4">4 – strictest, many false alarms</option>
+        </select>
+        <small>Higher levels apply more rules. The Rules page shows each rule's level.</small>
+      </label>
+      <label>Inbound score threshold
+        <input id="inbound_anomaly_score_threshold" type="number" min="1" max="1000" step="1" required>
+        <small>A request is blocked when its matched rules add up to this score. A critical rule scores 5, so the default of 5 blocks on one critical match. Higher is more lenient.</small>
+      </label>
+      <label>Outbound score threshold
+        <input id="outbound_anomaly_score_threshold" type="number" min="1" max="1000" step="1" required>
+        <small>The same, for responses leaking errors or data. Default 4.</small>
+      </label>
+      <button disabled>Save</button>
+      <p id="msg" role="alert"></p>
+    </form>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const NAMES = ['blocking_paranoia_level', 'inbound_anomaly_score_threshold', 'outbound_anomaly_score_threshold'];
+const headers = { 'Content-Type': 'application/json', 'X-ModSec-GUI': '1' };
+const say = (text, ok) => { $('msg').textContent = text; $('msg').className = ok ? 'ok' : ''; };
+const show = s => NAMES.forEach(n => { $(n).value = s[n]; });
+const save = $('f').querySelector('button');
+
+fetch('api/settings').then(r => r.status === 401 ? location.reload() : r.json()).then(s => {
+  if (s) { show(s); save.disabled = false; }
+}).catch(() => say('Cannot reach the server.'));
+
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  save.disabled = true;
+  say('');
+  try {
+    const r = await fetch('api/settings', { method: 'POST', headers, body: JSON.stringify(Object.fromEntries(NAMES.map(n => [n, Number($(n).value)]))) });
+    if (r.status === 401) return location.reload();
+    const body = await r.json();
+    if (r.ok) { show(body); say('Saved. The new settings are active.', true); }
+    else say(body.error || 'Could not save the settings.');
+  } catch { say('Cannot reach the server.'); }
+  save.disabled = false;
+};
+
+$('logout').onclick = () => fetch('api/logout', { method: 'POST', headers }).finally(() => location.replace('.'));
+</script>
+</html>

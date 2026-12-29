@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ModSecurity – dashboard</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f8;--card:#fff;--line:#dde1e7;--text:#1b1f26;--mute:#5f6b7a;--bad:#b42318;--badbg:#fde8e6;--ok:#17713c;--okbg:#e2f4e8}
+@media(prefers-color-scheme:dark){:root{--bg:#13161b;--card:#1c2027;--line:#2d333c;--text:#e6e9ee;--mute:#9aa4b2;--bad:#ff8a7a;--badbg:#3b1d1a;--ok:#6fd699;--okbg:#17301f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:20px}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+h1{font-size:18px;margin:0}
+nav{display:flex;gap:4px;flex:1}
+nav a{padding:6px 10px;border-radius:6px;color:var(--mute);text-decoration:none}
+nav a[aria-current]{background:var(--card);border:1px solid var(--line);color:var(--text)}
+#state{color:var(--mute);font-size:12px}
+.switch{font:inherit;font-weight:600;padding:7px 12px;border:1px solid var(--line);border-radius:6px;cursor:pointer;background:var(--badbg);color:var(--bad)}
+.switch[aria-checked=true]{background:var(--okbg);color:var(--ok)}
+.btn{font:inherit;padding:7px 12px;border:1px solid var(--line);border-radius:6px;cursor:pointer;background:var(--card);color:inherit}
+.switch:disabled{background:var(--card);color:var(--mute);cursor:default}
+input{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit;width:280px;max-width:100%}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:16px}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.tile b{display:block;font-size:22px;font-weight:600;overflow-wrap:anywhere}
+.tile span{color:var(--mute);font-size:12px}
+details{background:var(--card);border:1px solid var(--line);border-radius:8px;margin-bottom:6px}
+summary{display:grid;grid-template-columns:190px 130px 1fr 56px 1.2fr;gap:12px;padding:9px 14px;cursor:pointer;align-items:center}
+summary>*{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+.mute{color:var(--mute)}
+.pill{border-radius:10px;padding:1px 8px;font-size:12px;font-weight:600;text-align:center;background:var(--okbg);color:var(--ok)}
+.pill.bad{background:var(--badbg);color:var(--bad)}
+.body{padding:4px 14px 14px;border-top:1px solid var(--line);overflow-x:auto}
+table{border-collapse:collapse;width:100%;margin:10px 0}
+th,td{text-align:left;padding:5px 10px 5px 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+th:nth-child(-n+2),td:nth-child(-n+2){white-space:nowrap}
+th{color:var(--mute);font-weight:500;font-size:12px}
+pre{margin:6px 0 0;white-space:pre-wrap;overflow-wrap:anywhere}
+#empty{color:var(--mute);padding:30px;text-align:center}
+@media(max-width:800px){summary{grid-template-columns:1fr 56px}summary>:nth-child(2),summary>:nth-child(5){display:none}}
+</style>
+<main>
+  <header>
+    <h1>ModSecurity</h1>
+    <nav><a href="." aria-current="page">Dashboard</a><a href="rules.html">Rules</a><a href="settings.html">Settings</a><a href="profile.html">Profile</a></nav>
+    <span id="state" role="status"></span>
+    <button id="mode" class="switch" role="switch" aria-checked="false" disabled>Mode…</button>
+    <input id="q" type="search" placeholder="Filter: IP, URL, rule ID, text…" aria-label="Filter events">
+    <button id="logout" class="btn">Log out</button>
+  </header>
+  <div class="tiles" id="tiles"></div>
+  <div id="list"></div>
+  <div id="empty" hidden>No events. Only requests that trip a rule are logged.</div>
+</main>
+<script>
+// shortcut: reads only the last 2 MB of the audit log, add a backend with paging when older history is needed
+const TAIL = 2000000;
+// CRS rules that only report the anomaly score total, not the attack itself
+const SCORE_RULES = new Set(['949110', '959100', '980170']);
+const $ = id => document.getElementById(id);
+// Log content is attacker-controlled: everything goes through textContent, never innerHTML.
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const open = new Set();
+let events = [], last = null;
+
+const parse = text => text.split('\n').flatMap(line => {
+  // a cut-off first line (from the byte range) or a half-written last line simply fails to parse
+  try { const t = JSON.parse(line).transaction; return t ? [{ t, raw: line.toLowerCase() }] : []; } catch { return []; }
+}).reverse();
+
+const rules = t => (t.messages || []).filter(m => m.details && m.details.ruleId);
+// the most severe real rule (lowest severity number) describes the event best
+const headline = t => { const r = rules(t); return r.filter(m => !SCORE_RULES.has(m.details.ruleId)).sort((a, b) => a.details.severity - b.details.severity)[0] || r[0]; };
+
+function render() {
+  const q = $('q').value.trim().toLowerCase();
+  const shown = q ? events.filter(e => e.raw.includes(q)) : events;
+  const count = {};
+  shown.forEach(e => rules(e.t).forEach(m => { if (!SCORE_RULES.has(m.details.ruleId)) count[m.details.ruleId] = (count[m.details.ruleId] || 0) + 1; }));
+  const top = Object.entries(count).sort((a, b) => b[1] - a[1])[0];
+  const tiles = [
+    [shown.length, 'Events'],
+    [shown.filter(e => e.t.response?.http_code == 403).length, 'Blocked (403)'],
+    [new Set(shown.map(e => e.t.client_ip)).size, 'Client IPs'],
+    [top ? top[0] : '–', top ? `Top rule, ${top[1]} hits` : 'Top rule'],
+  ];
+  $('tiles').replaceChildren(...tiles.map(([v, label]) => { const d = el('div', 'tile'); d.append(el('b', '', v), el('span', '', label)); return d; }));
+
+  $('list').replaceChildren(...shown.map(({ t }) => {
+    const d = el('details'), s = el('summary'), h = headline(t), code = t.response?.http_code;
+    d.open = open.has(t.unique_id);
+    d.ontoggle = () => d.open ? open.add(t.unique_id) : open.delete(t.unique_id);
+    s.append(
+      el('span', 'mute', t.time_stamp),
+      el('span', 'mono', t.client_ip),
+      el('span', 'mono', `${t.request?.method || ''} ${t.request?.uri || ''}`),
+      el('span', 'pill' + (code == 403 ? ' bad' : ''), code),
+      el('span', '', h ? `${h.details.ruleId} · ${h.message}` : ''));
+    const body = el('div', 'body'), table = el('table'), head = el('tr');
+    ['Rule', 'Severity', 'Message', 'Matched data'].forEach(x => head.append(el('th', '', x)));
+    table.append(head);
+    rules(t).forEach(m => {
+      const tr = el('tr');
+      tr.append(el('td', 'mono', m.details.ruleId), el('td', '', m.details.severity), el('td', '', m.message), el('td', 'mono', m.details.data));
+      table.append(tr);
+    });
+    body.append(table, el('div', 'mute', `Request headers · transaction ${t.unique_id}`),
+      el('pre', 'mono', Object.entries(t.request?.headers || {}).map(([k, v]) => `${k}: ${v}`).join('\n')));
+    d.append(s, body);
+    return d;
+  }));
+  $('empty').hidden = shown.length > 0;
+}
+
+async function load() {
+  let text = '';
+  try {
+    const r = await fetch('audit.log', { headers: { Range: `bytes=-${TAIL}` }, cache: 'no-store' });
+    if (r.status === 401) return location.reload();   // session ended: the server now shows the login page
+    if (r.ok) text = await r.text();   // 404/416 = no log yet
+    $('state').textContent = 'Live · updated ' + new Date().toLocaleTimeString();
+  } catch { $('state').textContent = 'Cannot reach the server'; return; }
+  if (text === last) return;
+  last = text; events = parse(text); render();
+}
+
+// self-check: bad lines are skipped, good ones kept, newest first
+console.assert(parse('{"cut\n{"transaction":{"unique_id":"a"}}\n{"transaction":{"unique_id":"b"}}\n{"tra').map(e => e.t.unique_id).join() === 'b,a', 'parse self-check failed');
+
+// Blocking switch, backed by api.py. mode is 'On', 'DetectionOnly', or null when the API is unreachable.
+const sw = $('mode');
+const showMode = mode => {
+  sw.disabled = !mode;
+  sw.setAttribute('aria-checked', mode === 'On');
+  sw.textContent = mode === 'On' ? 'Blocking: on' : mode ? 'Blocking: off (detect only)' : 'Switch unavailable';
+};
+const mode = body => fetch('api/mode', body && { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ModSec-GUI': '1' }, body: JSON.stringify(body) })
+  .then(r => r.ok ? r.json() : Promise.reject()).then(j => showMode(j.mode)).catch(() => showMode(null));
+sw.onclick = () => {
+  const on = sw.getAttribute('aria-checked') === 'true';
+  if (on && !confirm('Stop blocking? Attacks will still be logged, but they will be let through.')) return;
+  sw.disabled = true;
+  mode({ mode: on ? 'DetectionOnly' : 'On' });
+};
+
+$('q').oninput = render;
+const tick = () => { load(); mode(); };
+tick(); setInterval(tick, 5000);
+
+$('logout').onclick = () => fetch('api/logout', { method: 'POST', headers: { 'X-ModSec-GUI': '1' } }).finally(() => location.replace('.'));
+</script>
+</html>

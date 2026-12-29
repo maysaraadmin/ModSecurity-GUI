@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ModSecurity – log in</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f8;--card:#fff;--line:#dde1e7;--text:#1b1f26;--bad:#b42318}
+@media(prefers-color-scheme:dark){:root{--bg:#13161b;--card:#1c2027;--line:#2d333c;--text:#e6e9ee;--bad:#ff8a7a}}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
+form{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:24px;width:300px;display:grid;gap:12px}
+h1{font-size:18px;margin:0}
+label{display:grid;gap:4px}
+input,button{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit}
+button{cursor:pointer;font-weight:600}
+#err{color:var(--bad);margin:0;min-height:1.45em}
+</style>
+<form id="f">
+  <h1>ModSecurity</h1>
+  <label>User name <input id="user" autocomplete="username" required autofocus></label>
+  <label>Password <input id="password" type="password" autocomplete="current-password" required></label>
+  <button>Log in</button>
+  <p id="err" role="alert"></p>
+</form>
+<script>
+const $ = id => document.getElementById(id);
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  $('err').textContent = '';
+  try {
+    const r = await fetch('api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-ModSec-GUI': '1' },
+      body: JSON.stringify({ user: $('user').value, password: $('password').value }),
+    });
+    if (r.ok) return location.replace('.');
+    $('err').textContent = r.status === 401 ? 'Wrong user name or password.' : 'Login failed.';
+  } catch { $('err').textContent = 'Cannot reach the server.'; }
+};
+</script>
+</html>

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ModSecurity – profile</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f8;--card:#fff;--line:#dde1e7;--text:#1b1f26;--mute:#5f6b7a;--bad:#b42318;--ok:#17713c}
+@media(prefers-color-scheme:dark){:root{--bg:#13161b;--card:#1c2027;--line:#2d333c;--text:#e6e9ee;--mute:#9aa4b2;--bad:#ff8a7a;--ok:#6fd699}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:20px}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+h1{font-size:18px;margin:0}
+h2{font-size:15px;margin:0 0 12px}
+nav{display:flex;gap:4px;flex:1}
+nav a{padding:6px 10px;border-radius:6px;color:var(--mute);text-decoration:none}
+nav a[aria-current]{background:var(--card);border:1px solid var(--line);color:var(--text)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:18px;max-width:420px;margin-bottom:12px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 16px;margin:0}
+dt{color:var(--mute)}
+dd{margin:0;overflow-wrap:anywhere}
+form{display:grid;gap:12px}
+label{display:grid;gap:4px}
+input,button{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:inherit}
+button{cursor:pointer;background:var(--card)}
+form button{font-weight:600}
+#msg{margin:0;min-height:1.45em;color:var(--bad)}
+#msg.ok{color:var(--ok)}
+</style>
+<main>
+  <header>
+    <h1>ModSecurity</h1>
+    <nav><a href=".">Dashboard</a><a href="rules.html">Rules</a><a href="settings.html">Settings</a><a href="profile.html" aria-current="page">Profile</a></nav>
+    <button id="logout">Log out</button>
+  </header>
+  <section class="card">
+    <h2>Account</h2>
+    <dl>
+      <dt>User name</dt><dd id="user">…</dd>
+      <dt>Session ends</dt><dd id="expires">…</dd>
+    </dl>
+  </section>
+  <section class="card">
+    <h2>Change password</h2>
+    <form id="f">
+      <label>Current password <input id="current" type="password" autocomplete="current-password" required></label>
+      <label>New password (at least 8 characters) <input id="new" type="password" autocomplete="new-password" minlength="8" required></label>
+      <label>Repeat new password <input id="again" type="password" autocomplete="new-password" minlength="8" required></label>
+      <button>Change password</button>
+      <p id="msg" role="alert"></p>
+    </form>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ModSec-GUI': '1' }, body: JSON.stringify(body || {}) });
+const say = (text, ok) => { $('msg').textContent = text; $('msg').className = ok ? 'ok' : ''; };
+
+fetch('api/profile').then(r => r.status === 401 ? location.reload() : r.json()).then(p => {
+  if (!p) return;
+  $('user').textContent = p.user;
+  $('expires').textContent = new Date(p.expires * 1000).toLocaleString();
+}).catch(() => say('Cannot reach the server.'));
+
+$('f').onsubmit = async e => {
+  e.preventDefault();
+  if ($('new').value !== $('again').value) return say('The two new passwords do not match.');
+  try {
+    const r = await post('api/password', { current: $('current').value, new: $('new').value });
+    if (r.status === 401) return location.reload();
+    if (!r.ok) return say((await r.json()).error || 'Could not change the password.');
+    $('f').reset();
+    say('Password changed. Other browsers have been signed out.', true);
+  } catch { say('Cannot reach the server.'); }
+};
+
+$('logout').onclick = () => post('api/logout').finally(() => location.replace('.'));
+</script>
+</html>

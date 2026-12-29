@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ModSecurity – rules</title>
+<style>
+:root{color-scheme:light dark;--bg:#f5f6f8;--card:#fff;--line:#dde1e7;--text:#1b1f26;--mute:#5f6b7a;--bad:#b42318;--badbg:#fde8e6;--warn:#8a5a00;--warnbg:#fdf0d5;--ok:#17713c;--okbg:#e2f4e8}
+@media(prefers-color-scheme:dark){:root{--bg:#13161b;--card:#1c2027;--line:#2d333c;--text:#e6e9ee;--mute:#9aa4b2;--bad:#ff8a7a;--badbg:#3b1d1a;--warn:#f2c46d;--warnbg:#33290f;--ok:#6fd699;--okbg:#17301f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,sans-serif}
+main{max-width:1200px;margin:0 auto;padding:20px}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:16px}
+h1{font-size:18px;margin:0}
+nav{display:flex;gap:4px;flex:1}
+nav a{padding:6px 10px;border-radius:6px;color:var(--mute);text-decoration:none}
+nav a[aria-current]{background:var(--card);border:1px solid var(--line);color:var(--text)}
+input,select,button{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:inherit}
+input{width:240px;max-width:100%}
+select{width:200px}
+button{cursor:pointer}
+#state{color:var(--mute);font-size:12px}
+.wrap{background:var(--card);border:1px solid var(--line);border-radius:8px;overflow-x:auto}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:7px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+th{color:var(--mute);font-weight:500;font-size:12px;position:sticky;top:0;background:var(--card)}
+td:nth-child(-n+4),td:nth-child(6){white-space:nowrap}
+.switch{font-size:12px;font-weight:600;padding:2px 0;width:44px;border-radius:10px;background:var(--badbg);color:var(--bad)}
+.switch[aria-checked=true]{background:var(--okbg);color:var(--ok)}
+tr.off td:not(:first-child){opacity:.55}
+label.check{display:flex;gap:6px;align-items:center;color:var(--mute)}
+label.check input{width:auto}
+.mono{font-family:ui-monospace,Consolas,monospace;font-size:13px}
+.mute{color:var(--mute)}
+.pill{border-radius:10px;padding:1px 8px;font-size:12px;font-weight:600;background:var(--bg);color:var(--mute)}
+.pill.CRITICAL,.pill.ERROR{background:var(--badbg);color:var(--bad)}
+.pill.WARNING{background:var(--warnbg);color:var(--warn)}
+p.note{color:var(--mute);margin:0 0 12px}
+#empty{color:var(--mute);padding:30px;text-align:center}
+</style>
+<main>
+  <header>
+    <h1>ModSecurity</h1>
+    <nav><a href=".">Dashboard</a><a href="rules.html" aria-current="page">Rules</a><a href="settings.html">Settings</a><a href="profile.html">Profile</a></nav>
+    <span id="state" role="status"></span>
+    <label class="check"><input id="offonly" type="checkbox"> Off only</label>
+    <select id="file" aria-label="Rule file"><option value="">All rule files</option></select>
+    <input id="q" type="search" placeholder="Filter: rule ID, message, severity…" aria-label="Filter rules">
+    <button id="logout">Log out</button>
+  </header>
+  <p class="note">Detection rules loaded by this server. A rule switched off here stops matching within a couple of seconds. The paranoia level is set to <span id="pl">1</span> (see Settings), so rules marked with a higher level are loaded but not applied.</p>
+  <div class="wrap">
+    <table>
+      <thead><tr><th>State</th><th>Rule</th><th>Severity</th><th>Level</th><th>Message</th><th>File</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div id="empty" hidden>No rules match.</div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+let rules = [], level = 1;
+
+function render() {
+  const q = $('q').value.trim().toLowerCase(), file = $('file').value;
+  const offOnly = $('offonly').checked;
+  const shown = rules.filter(r => (!file || r.file === file) && (!q || r.text.includes(q)) && (!offOnly || !r.enabled));
+  $('rows').replaceChildren(...shown.map(r => {
+    const tr = el('tr', r.enabled ? '' : 'off'), sev = el('td'), state = el('td');
+    if (r.locked) {
+      state.append(el('span', 'mute', 'Always on'));
+      state.title = 'This rule does the blocking itself. Use the Blocking switch on the dashboard instead.';
+    } else {
+      const b = el('button', 'switch', r.enabled ? 'On' : 'Off');
+      b.setAttribute('role', 'switch');
+      b.setAttribute('aria-checked', r.enabled);
+      b.setAttribute('aria-label', `Rule ${r.id}`);
+      b.onclick = () => toggle(r, b);
+      state.append(b);
+    }
+    tr.append(state);
+    if (r.severity) sev.append(el('span', 'pill ' + r.severity, r.severity));
+    tr.append(el('td', 'mono', r.id), sev, el('td', r.level > level ? 'mute' : '', r.level ?? '–'), el('td', '', r.msg), el('td', 'mute', r.file.replace(/\.conf$/, '')));
+    return tr;
+  }));
+  $('empty').hidden = shown.length > 0;
+  $('state').textContent = `${shown.length} of ${rules.length} rules · ${rules.filter(r => !r.enabled).length} off`;
+}
+
+async function toggle(r, button) {
+  button.disabled = true;
+  let ok = false;
+  try {
+    const res = await fetch('api/rule', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-ModSec-GUI': '1' }, body: JSON.stringify({ id: r.id, enabled: !r.enabled }) });
+    if (res.status === 401) return location.reload();
+    ok = res.ok;
+  } catch {}
+  if (ok) r.enabled = !r.enabled;
+  render();
+  if (!ok) $('state').textContent = `Could not change rule ${r.id}`;
+}
+
+fetch('api/rules').then(r => r.status === 401 ? location.reload() : r.json()).then(list => {
+  if (!list) return;
+  rules = list.map(r => ({ ...r, text: `${r.id} ${r.msg} ${r.severity} ${r.file}`.toLowerCase() }));
+  [...new Set(rules.map(r => r.file))].forEach(f => { const o = el('option', '', f.replace(/\.conf$/, '')); o.value = f; $('file').append(o); });
+  render();
+}).catch(() => { $('state').textContent = 'Cannot reach the server'; });
+
+fetch('api/settings').then(r => r.ok && r.json()).then(s => {
+  if (s) { level = s.blocking_paranoia_level; $('pl').textContent = level; render(); }
+}).catch(() => {});
+
+$('q').oninput = $('file').onchange = $('offonly').onchange = render;
+$('logout').onclick = () => fetch('api/logout', { method: 'POST', headers: { 'X-ModSec-GUI': '1' } }).finally(() => location.replace('.'));
+</script>
+</html>
