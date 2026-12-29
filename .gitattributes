@@ -1,0 +1,3 @@
+# Always check out text files with Unix line endings. The Docker build runs the shell
+# scripts and configs in this tree on Linux, where Windows line endings break them.
+* text=auto eol=lf
